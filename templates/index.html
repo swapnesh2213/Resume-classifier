@@ -1,0 +1,237 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>ResumeSort · Role Fit Analyzer</title>
+  <link rel="stylesheet" href="{{ url_for('static', filename='style.css') }}">
+</head>
+<body>
+  <header class="hero">
+    <div class="badge">Machine Learning Project</div>
+    <h1>See which role your resume fits, and what it's missing</h1>
+    <p>Pick a target role and get a match score plus the key terms that resumes in that field tend to include.</p>
+  </header>
+
+  <main class="layout">
+    <section class="panel">
+      <h2>Your resume</h2>
+      <div class="samples" id="samples"><span>Try a sample:</span></div>
+
+      <div id="drop" class="drop">
+        <input type="file" id="file" accept=".pdf,.txt" hidden>
+        <strong>Drop a PDF or TXT here</strong> or
+        <button type="button" class="link" id="browse">browse files</button>
+        <span id="fileName"></span>
+      </div>
+
+      <div class="or">or paste the text</div>
+      <textarea id="text" placeholder="Paste resume text here..."></textarea>
+
+      <label class="field">Target role (optional)
+        <select id="target"><option value="">Auto-detect from my resume</option></select>
+      </label>
+
+      <div class="actions">
+        <span id="count">0 words</span>
+        <button type="button" class="ghost" id="clear">Clear</button>
+        <button type="button" class="primary" id="btn">Analyze resume</button>
+      </div>
+      <p id="error" class="error"></p>
+    </section>
+
+    <section class="panel">
+      <h2>Result</h2>
+      <div id="empty" class="empty">
+        <div class="empty-icon">📄</div>
+        <p>Your analysis will appear here.<br>Try a sample resume to see how it works.</p>
+      </div>
+
+      <div id="results" hidden>
+        <p class="eyebrow">Best match</p>
+        <div class="top-card">
+          <div class="top-row">
+            <div>
+              <div class="top-name" id="topName"></div>
+              <div class="top-label" id="topLabel"></div>
+            </div>
+            <div class="top-score" id="topScore"></div>
+          </div>
+          <div class="bar light"><div class="fill" id="topFill"></div></div>
+        </div>
+
+        <p class="eyebrow">Other possibilities</p>
+        <div id="others"></div>
+
+        <p class="eyebrow" id="gapTitle"></p>
+        <div class="fit">
+          <div class="fit-stat"><strong id="fitScore"></strong><span>model match</span></div>
+          <div class="fit-stat"><strong id="coverage"></strong><span>key-term coverage</span></div>
+        </div>
+        <p class="sub">Already strong</p>
+        <div id="strengths" class="chips good"></div>
+        <p class="sub">Common in this role but missing from your resume</p>
+        <div id="gaps" class="chips warn"></div>
+        <p class="note">Based on terms that are distinctive for this role in the training data. Add a term only if it truthfully describes your experience.</p>
+
+        <p class="eyebrow">Key terms found in this resume</p>
+        <div id="chips" class="chips"></div>
+
+        <div class="feedback">
+          <p>Was <strong id="fbPred"></strong> the right category?</p>
+          <div class="fbrow">
+            <button type="button" class="ghost" id="fbYes">Yes</button>
+            <button type="button" class="ghost" id="fbNo">No</button>
+          </div>
+          <div id="fbFix" hidden>
+            <select id="fbSelect"></select>
+            <button type="button" class="primary small" id="fbSend">Submit correction</button>
+          </div>
+          <p class="note" id="fbMsg">Feedback saves the cleaned resume text (no emails, links or numbers; names may remain) to help improve the model. Only submit what you're comfortable sharing.</p>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <footer>Built with Python, scikit-learn and Flask · Predictions are suggestions, not decisions.</footer>
+
+  <script>
+    const $ = (id) => document.getElementById(id);
+    const CATEGORIES = {{ categories|tojson }};
+    let selectedFile = null, lastClean = "", lastPredicted = "";
+
+    const samples = {
+      Chef: "Head chef with ten years of experience in fine dining kitchens. Skills include menu planning, food preparation, kitchen management, inventory control, food safety, catering, staff training, baking and sauces. Supervised line cooks, ordered ingredients, controlled food costs and created seasonal menus. Culinary arts diploma.",
+      "IT": "Software engineer with six years of experience in information technology. Skills include Python, Java, SQL, Linux, cloud infrastructure, network security, system administration, technical support and database management. Led deployment of enterprise applications, troubleshot servers and maintained network systems for hundreds of users.",
+      HR: "Human resources manager with eight years of experience in recruiting, employee relations, onboarding, payroll, benefits administration and performance reviews. Developed hiring policies, coordinated training programs, ensured compliance with labor laws and resolved workplace conflicts across multiple departments.",
+      Teacher: "Elementary school teacher with seven years of classroom experience. Designed lesson plans, managed classroom behavior, assessed student progress, collaborated with parents and supported students with special needs. Skills include curriculum development, differentiated instruction and educational technology."
+    };
+
+    const pretty = (s) => s.toLowerCase().replace(/-/g, " ").replace(/\b\w/g, (c) => c.toUpperCase());
+    const chipHtml = (arr, empty) => arr.length
+      ? arr.map((k) => `<span class="chip">${k}</span>`).join("")
+      : `<span class="muted">${empty}</span>`;
+
+    // fill dropdowns
+    CATEGORIES.forEach((c) => {
+      ["target", "fbSelect"].forEach((id) => {
+        const o = document.createElement("option");
+        o.value = c; o.textContent = pretty(c);
+        $(id).appendChild(o);
+      });
+    });
+
+    // sample buttons
+    Object.keys(samples).forEach((name) => {
+      const b = document.createElement("button");
+      b.type = "button"; b.className = "pill"; b.textContent = name;
+      b.onclick = () => { setFile(null); $("text").value = samples[name]; updateCount(); };
+      $("samples").appendChild(b);
+    });
+
+    function updateCount() {
+      const n = $("text").value.trim().split(/\s+/).filter(Boolean).length;
+      $("count").textContent = n + (n === 1 ? " word" : " words");
+    }
+    function setFile(f) {
+      selectedFile = f;
+      $("fileName").textContent = f ? "📎 " + f.name : "";
+    }
+    $("text").addEventListener("input", updateCount);
+
+    // file picker + drag and drop
+    $("browse").onclick = () => $("file").click();
+    $("file").onchange = (e) => setFile(e.target.files[0] || null);
+    const drop = $("drop");
+    ["dragenter", "dragover"].forEach((ev) =>
+      drop.addEventListener(ev, (e) => { e.preventDefault(); drop.classList.add("over"); }));
+    ["dragleave", "drop"].forEach((ev) =>
+      drop.addEventListener(ev, (e) => { e.preventDefault(); drop.classList.remove("over"); }));
+    drop.addEventListener("drop", (e) => setFile(e.dataTransfer.files[0] || null));
+
+    $("clear").onclick = () => {
+      $("text").value = ""; $("file").value = ""; setFile(null); updateCount();
+      $("error").textContent = ""; $("results").hidden = true; $("empty").hidden = false;
+    };
+
+    function render(data) {
+      const [top, ...rest] = data.predictions;
+      lastClean = data.clean_text;
+      lastPredicted = top.category;
+
+      $("topName").textContent = pretty(top.category);
+      $("topScore").textContent = top.score + "%";
+      const ratio = top.score / Math.max(rest[0].score, 0.1);
+      $("topLabel").textContent = ratio >= 3 ? "Clear match" : ratio >= 1.5 ? "Likely match" : "Close call: several categories fit";
+
+      $("others").innerHTML = rest.map((p) => `
+        <div class="row">
+          <div class="rowhead"><span>${pretty(p.category)}</span><span>${p.score}%</span></div>
+          <div class="bar"><div class="fill" data-w="${p.score}"></div></div>
+        </div>`).join("");
+
+      $("gapTitle").textContent = "Role fit: " + pretty(data.target);
+      $("fitScore").textContent = data.target_score + "%";
+      $("coverage").textContent = data.coverage + "%";
+      $("strengths").innerHTML = chipHtml(data.strengths, "No distinctive role terms found yet");
+      $("gaps").innerHTML = chipHtml(data.gaps, "Nothing major missing");
+      $("chips").innerHTML = chipHtml(data.keywords, "-");
+
+      // reset feedback box
+      $("fbPred").textContent = pretty(top.category);
+      $("fbSelect").value = top.category;
+      $("fbFix").hidden = true;
+      $("fbYes").disabled = false; $("fbNo").disabled = false;
+      $("fbMsg").textContent = "Feedback saves the cleaned resume text (no emails, links or numbers; names may remain) to help improve the model. Only submit what you're comfortable sharing.";
+
+      $("empty").hidden = true;
+      $("results").hidden = false;
+      $("topFill").style.width = "0%";
+      document.querySelectorAll("#others .fill").forEach((f) => (f.style.width = "0%"));
+      requestAnimationFrame(() => requestAnimationFrame(() => {
+        $("topFill").style.width = top.score + "%";
+        document.querySelectorAll("#others .fill").forEach((f) => (f.style.width = f.dataset.w + "%"));
+      }));
+    }
+
+    $("btn").addEventListener("click", async () => {
+      $("error").textContent = "";
+      const btn = $("btn");
+      btn.disabled = true; btn.textContent = "Analyzing...";
+
+      const data = new FormData();
+      data.append("text", $("text").value);
+      data.append("target", $("target").value);
+      if (selectedFile) data.append("file", selectedFile);
+
+      try {
+        const res = await fetch("/predict", { method: "POST", body: data });
+        const json = await res.json();
+        if (!res.ok) $("error").textContent = json.error;
+        else render(json);
+      } catch (e) {
+        $("error").textContent = "Something went wrong. Is the server running?";
+      }
+      btn.disabled = false; btn.textContent = "Analyze resume";
+    });
+
+    // feedback
+    async function sendFeedback(correct) {
+      try {
+        const res = await fetch("/feedback", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ text: lastClean, correct, predicted: lastPredicted }),
+        });
+        $("fbMsg").textContent = res.ok ? "Thanks! Your feedback was saved." : "Could not save feedback.";
+        if (res.ok) { $("fbYes").disabled = true; $("fbNo").disabled = true; $("fbFix").hidden = true; }
+      } catch (e) {
+        $("fbMsg").textContent = "Could not save feedback.";
+      }
+    }
+    $("fbYes").onclick = () => sendFeedback(lastPredicted);
+    $("fbNo").onclick = () => { $("fbFix").hidden = false; };
+    $("fbSend").onclick = () => sendFeedback($("fbSelect").value);
+  </script>
+</body>
+</html>
